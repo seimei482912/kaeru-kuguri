@@ -1,0 +1,268 @@
+<title>カエルくぐり</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link href="https://fonts.googleapis.com/css2?family=Reggae+One&family=Yusei+Magic&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion (game)
+   IDEA a scribbly sticker-book world: the user's hand-drawn frog hops through wobbly green pipes
+   PICTURE the canvas game itself, full screen
+   COLOUR paper white, black scribble lines, sticker lime greens
+   TYPE system sans for score, Reggae One for the ad
+   LAYOUT one screen; canvas centred, phone fills */
+html,body{height:100%;margin:0;background:#fffdf5;overflow:hidden;touch-action:none;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+body{display:flex;align-items:center;justify-content:center}
+canvas{display:block;flex:none;width:min(100vw,56.25svh);height:auto;aspect-ratio:9/16;-webkit-tap-highlight-color:transparent}
+</style>
+<canvas id="c"></canvas>
+<script>
+{
+const cv=document.getElementById('c'),g=cv.getContext('2d');
+const W=360,H=640,FLOOR=H-60,DPR=Math.min(3,window.devicePixelRatio||1);
+cv.width=W*DPR;cv.height=H*DPR;
+const GRAV=1650,FLAP=-470,SPEED=300,GAP=200,PW=64,SPACING=210,R=15;
+const Rn=(a,b)=>a+Math.random()*(b-a),Ri=(a,b)=>Math.floor(Rn(a,b+1)),pick=a=>a[Math.floor(Math.random()*a.length)],ch=p=>Math.random()<p;
+let best=0;try{best=+localStorage.getItem('kurage-best')||0}catch(e){}
+let st,j,pillars,score,t=0,deadT=0,up=0,fails=0,world=0,lastPose=-1;
+let LAY;
+const spd=()=>SPEED*Math.pow(1.15,Math.floor(score/5));
+const IMG=[];for(let i=0;i<20;i++){const im=new Image();im.src='kaeru/k'+String(i).padStart(2,'0')+'.png';IMG.push(im)}
+for(const n of['jump0','jump1','jump2','land0','land1','land2']){const im=new Image();im.src='kaeru/'+n+'.png';IMG.push(im)}
+let special=false,readyOpen=false;
+const PLAY=[1,2,3,4,5,6,9,12,13,14,15,16,17,18,19],CALM=[9,16,19,2,18],SAD=[0,14,12],RIDE=[3,15,11,7,16,9,8];
+let curK=9,curRot=0,curFlip=false,calmNext=0,sadK=0;
+function spr(k,x,y,m,rot,flip){const im=IMG[k];if(!im.complete||!im.naturalWidth)return;const w=im.naturalWidth*m,h=im.naturalHeight*m;
+ g.save();g.translate(x,y);if(rot)g.rotate(rot);if(flip)g.transform(-1,0,0,1,0,0);g.drawImage(im,-w/2,-h/2,w,h);g.restore()}
+
+/* ---- hand-drawn line kit: every shape gets 3 jittered copies, swapped at uneven intervals ---- */
+let boil=0,boilNext=0;
+function hand(pts,closed,amp,lw){
+ amp=amp==null?Rn(0.6,1.9):amp;const out=[],n=pts.length,segs=closed?n:n-1;
+ for(let i=0;i<segs;i++){const a=pts[i],b=pts[(i+1)%n],L=Math.max(1,Math.hypot(b[0]-a[0],b[1]-a[1]));let u=0;
+  while(u<1){out.push([a[0]+(b[0]-a[0])*u,a[1]+(b[1]-a[1])*u]);u+=Rn(7,26)/L}}
+ if(!closed)out.push(pts[n-1].slice());
+ const vers=[0,1,2].map(()=>out.map(p=>[p[0]+Rn(-amp,amp),p[1]+Rn(-amp,amp)]));
+ return{vers,closed,over:closed?Ri(0,3):0,lw:lw||Rn(2.1,3.5),gap:0};
+}
+function path(p,ox,oy,n){g.moveTo(ox+p[0][0],oy+p[0][1]);for(let i=1;i<n;i++)g.lineTo(ox+p[i][0],oy+p[i][1])}
+function drawHand(h,ox,oy,fill,stroke){
+ const p=h.vers[boil%3];
+ if(fill){g.beginPath();path(p,ox,oy,p.length);g.closePath();g.fillStyle=fill;g.fill()}
+ if(stroke===false)return;
+ g.beginPath();path(p,ox,oy,p.length-h.gap);
+ if(h.closed&&!h.gap){g.lineTo(ox+p[0][0],oy+p[0][1]);for(let i=1;i<=h.over&&i<p.length;i++)g.lineTo(ox+p[i][0]+1.2,oy+p[i][1]+1.2)}
+ g.lineWidth=h.lw;g.strokeStyle=stroke||'#1b1b1b';g.lineJoin='round';g.lineCap='round';g.stroke();
+}
+function blob(cx,cy,rx,ry,rot,lump){const pts=[],n=Ri(9,15),ph=Rn(0,7);lump=lump||0.12;
+ for(let i=0;i<n;i++){const a=i/n*Math.PI*2+Rn(-.15,.15),k=1+Rn(-lump,lump),x=Math.cos(a)*rx*k,y=Math.sin(a)*ry*k;
+  pts.push([cx+x*Math.cos(rot)-y*Math.sin(rot),cy+x*Math.sin(rot)+y*Math.cos(rot)])}return pts}
+
+/* ---- 20 cloud drawings ---- */
+const CLOUDS=Array.from({length:20},()=>{
+ const w=Rn(24,52),cs=[{x:0,y:0,rx:w,ry:w*Rn(.32,.45)}];const n=Ri(2,6);
+ for(let i=0;i<n;i++){const r=Rn(w*.28,w*.62);cs.push({x:Rn(-w*.7,w*.7),y:-Rn(w*.05,w*.35),rx:r,ry:r*Rn(.8,1.05)})}
+ const pts=[];let a=0;while(a<Math.PI*2){const dx=Math.cos(a),dy=Math.sin(a);let best=0;
+  for(const c of cs){const ux=dx/c.rx,uy=dy/c.ry,px=-c.x/c.rx,py=-c.y/c.ry,A=ux*ux+uy*uy,B=2*(ux*px+uy*py),C=px*px+py*py-1,D=B*B-4*A*C;if(D>=0){const tt=(-B+Math.sqrt(D))/(2*A);if(tt>best)best=tt}}
+  pts.push([dx*best,dy*best*(dy>0?Rn(.75,.9):1)]);a+=Rn(.06,.17)}
+ const extra=[];if(ch(.45))extra.push(hand([[Rn(-w*.5,0),Rn(-2,w*.1)],[Rn(-w*.2,w*.1),Rn(-w*.25,-w*.05)],[Rn(0,w*.4),Rn(-w*.05,w*.1)]],false,1,Rn(1.4,2)));
+ return{body:hand(pts,true),extra,w};
+});
+let clouds=[],cloudGap=0;
+function addCloud(x){clouds.push({k:Ri(0,19),x,y:Rn(18,330),f:Rn(.06,.28),rider:ch(.2)?pick(RIDE):-1,rx:Rn(-12,12),rf:ch(.5)});cloudGap=Rn(50,240)}
+
+/* ---- 20 pipe drawings ---- */
+const COLS=['#c9f29b','#bdee8c','#d4f6ab','#b4e984','#c3f094','#cdf4a2'];
+const PIPES=Array.from({length:20},()=>({
+ lean:Rn(-5,5),inset:[Rn(1,9),Rn(1,9),Rn(1,9),Rn(1,9)],capH:Rn(15,30),capOver:[Rn(2,11),Rn(2,11)],capTilt:Rn(-4,4),
+ marks:Array.from({length:Ri(0,6)},()=>({k:pick(['scr','scr','dot','crack','band','squig','leaf','dots']),u:Math.random(),x:Rn(10,PW-14),a:Rn(-1.2,1.2),s:Rn(.6,1.5)}))
+}));
+function markPts(m,x,y){const s=m.s,c=Math.cos(m.a),sn=Math.sin(m.a),r=(px,py)=>[x+(px*c-py*sn)*s,y+(px*sn+py*c)*s];
+ switch(m.k){
+  case'scr':return[[r(-6,2),r(-1,-3),r(5,-1)]];
+  case'crack':return[[r(-7,0),r(-3,-4),r(0,1),r(4,-3),r(7,2)]];
+  case'band':return[[[x-m.x+Rn(3,7),y],[x-m.x+PW*.5,y+Rn(-3,3)],[x-m.x+PW-Rn(3,7),y+Rn(-2,2)]]];
+  case'squig':return[[r(-8,0),r(-4,-3),r(0,0),r(4,-3),r(8,0)]];
+  case'leaf':return[[r(0,0),r(-4,-7),r(0,-12),r(4,-7),r(0,0)]];
+  case'dots':return[[r(-4,0),r(-3,1)],[r(3,-3),r(4,-2)],[r(1,4),r(2,5)]];
+  default:return[[r(-2,-2),r(2,-2),r(2,2),r(-2,2),r(-2,-2)]];
+ }}
+function makePipe(y0,y1,top){
+ const P=pick(PIPES),col=pick(COLS),lx=P.lean*(top?1:-1);
+ const body=hand([[P.inset[0],y0],[PW-P.inset[1],y0],[PW-P.inset[2]+lx,y1],[P.inset[3]+lx,y1]],true);
+ const cy=top?y1-P.capH:y0,o=P.capOver;
+ const cap=hand([[-o[0],cy+P.capTilt],[PW+o[1],cy-P.capTilt],[PW+o[1]+Rn(-2,2),cy+P.capH-P.capTilt],[-o[0]+Rn(-2,2),cy+P.capH+P.capTilt]],true);
+ const marks=[];for(const m of P.marks){const yy=top?y0+20+(y1-y0-P.capH-40)*m.u:y0+P.capH+20+(y1-y0-P.capH-40)*m.u;if(y1-y0-P.capH<50)continue;
+  for(const ln of markPts(m,m.x,yy))marks.push(hand(ln,false,Rn(.3,.9),Rn(1.3,2.3)))}
+ const sprout=ch(.3)?hand([[PW*Rn(.2,.8),top?cy+P.capH:cy],[PW*Rn(.2,.8)+Rn(-6,6),top?cy+P.capH+Rn(6,12):cy-Rn(6,14)]],false,.8,Rn(1.5,2.4)):null;
+ return{body,cap,marks,sprout,col,capCol:pick(['#a8e86a','#9fe25c','#b2ec76','#99dd55'])};
+}
+let pn=0;
+function addPillar(x){pn++;const gp=pn===30?GAP/2:GAP,gy=110+Math.random()*(FLOOR-220-gp)+gp/2;
+ pillars.push({x,gy,gp,ok:false,t:makePipe(-10,gy-gp/2,true),b:makePipe(gy+gp/2,FLOOR+6,false)})}
+function drawPipe(p,x){drawHand(p.body,x,0,p.col);for(const m of p.marks)drawHand(m,x,0,null,'#4f6f33');drawHand(p.cap,x,0,p.capCol);if(p.sprout)drawHand(p.sprout,x,0,null,'#3f6a22')}
+
+/* ---- bumpy ground + uneven grass ---- */
+let ground=[],tufts=[],tuftNext=0;
+function groundY(x){for(let i=1;i<ground.length;i++)if(ground[i].x>=x){const a=ground[i-1],b=ground[i],u=(x-a.x)/(b.x-a.x||1);return a.y+(b.y-a.y)*u}return FLOOR}
+function growGround(){
+ if(!ground.length)ground.push({x:world-40,y:FLOOR,o:[0,0,0].map(()=>Rn(-1.2,1.2))});
+ while(ground[ground.length-1].x<world+W+60){const l=ground[ground.length-1];let y=l.y+Rn(-5,5)+(ch(.14)?Rn(-10,10):0);
+  y=Math.max(FLOOR-16,Math.min(FLOOR+9,y));ground.push({x:l.x+Rn(6,34),y,o:[0,0,0].map(()=>Rn(-1.3,1.3))})}
+ while(ground.length>2&&ground[1].x<world-60)ground.shift();
+ while(tuftNext<world+W+40){const x=tuftNext,y=groundY(x),parts=[];
+  if(ch(.035)){parts.push({frog:pick([17,5,16,18,13,1]),fl:ch(.5),m:Rn(.36,.5)})}
+  else if(ch(.22)){parts.push({h:hand(blob(0,0,Rn(2.5,6),Rn(2,4),Rn(-.4,.4),.25),true,.7,Rn(1.3,2)),f:pick(['#e9e4d6','#ddd6c4','#f1ecdf']),dy:Rn(6,24)})}
+  else{const n=Ri(1,5);for(let i=0;i<n;i++){const bx=Rn(-5,5),hh=Rn(4,15),lean=Rn(-7,7);parts.push({h:hand([[bx,0],[bx+lean*.4+Rn(-2,2),-hh*.55],[bx+lean,-hh]],false,.6,Rn(1.3,2.4)),dy:Rn(3,10)})}}
+  tufts.push({x,parts});tuftNext+=ch(.15)?Rn(4,12):Rn(14,95)}
+ while(tufts.length&&tufts[0].x<world-30)tufts.shift();
+}
+function drawGround(){
+ const v=boil%3;g.beginPath();g.moveTo(-10,H+10);for(const p of ground)g.lineTo(p.x-world+p.o[v],p.y+p.o[(v+1)%3]);g.lineTo(W+10,H+10);g.closePath();g.fillStyle='#d9f5b0';g.fill();
+ g.beginPath();ground.forEach((p,i)=>{const X=p.x-world+p.o[v],Y=p.y+p.o[(v+1)%3];i?g.lineTo(X,Y):g.moveTo(X,Y)});g.lineWidth=3;g.strokeStyle='#1b1b1b';g.lineJoin='round';g.stroke();
+ for(const tf of tufts){const x=tf.x-world,y=groundY(tf.x);for(const p of tf.parts){if(p.frog!=null){const im=IMG[p.frog];spr(p.frog,x,y-(im.naturalHeight||60)*p.m/2+6,p.m,0,p.fl)}else drawHand(p.h,x,y+p.dy,p.f||null,p.f?'#555':'#3f6a22')}}
+}
+
+/* ---- paper specks ---- */
+const SPECK=Array.from({length:Ri(25,45)},()=>({x:Rn(0,W),y:Rn(0,FLOOR),r:Rn(.4,1.6),a:Rn(.05,.18)}));
+
+/* ---- frog: body + 20 jump poses ---- */
+const BODY=[[-19,12],[-21,2],[-19,-6],[-13,-10],[-15,-17],[-10,-22],[-4,-20],[-3,-14],[0,-13],[3,-14],[4,-20],[10,-22],[15,-17],[13,-10],[19,-6],[21,2],[19,12],[10,15],[0,16],[-10,15]];
+const bodyH=hand(BODY,true,1.1,2.8);
+const ARMS={none:[],up:[[-20,-6,4,8,-.5],[20,-6,4,8,.5]],up1:[[-21,-7,4,8,-.6],[19,6,4,6,.3]],out:[[-24,3,7,4,.2],[24,3,7,4,-.2]],flail:[[-22,-2,4,8,-1],[23,8,7,4,.6]],down:[[-19,9,4,7,.4],[19,9,4,7,-.4]]};
+const LEGS={tuck:[[-10,15,6,4,.3],[10,15,6,4,-.3]],spread:[[-17,17,4,8,.7],[17,17,4,8,-.7]],dangle:[[-9,20,4,8,.1],[9,20,4,8,-.1]],kick:[[-16,19,4,8,1],[8,21,4,8,-.1]],frog:[[-15,16,8,4,-.4],[15,16,8,4,.4]]};
+function limbs(list){return list.map(a=>hand(blob(a[0],a[1],a[2],a[3],a[4],.15),true,.8,Rn(2.2,2.8)))}
+function face(eyes,mouth,extra){const L=[],F=[];const o=(pts,w)=>L.push(hand(pts,false,.5,w||Rn(1.6,2.3)));
+ const ex=[-9+Rn(-1,1),9+Rn(-1,1)],ey=-15+Rn(-1,1);
+ for(let i=0;i<2;i++){const x=ex[i],e=(eyes==='wink'&&i)?'shut':eyes;
+  if(e==='dot')F.push({x,y:ey,r:Rn(1.6,2.3)});
+  else if(e==='big'){L.push(Object.assign(hand(blob(x,ey,4.2,4.6,0,.1),true,.4,1.6),{fill:'#fff'}));F.push({x:x+Rn(-1,1),y:ey+Rn(-1,1),r:1.8})}
+  else if(e==='shut')o([[x-3,ey+1],[x,ey-2],[x+3,ey+1]]);
+  else if(e==='dizzy'){o([[x-2.5,ey-2.5],[x+2.5,ey+2.5]]);o([[x+2.5,ey-2.5],[x-2.5,ey+2.5]])}
+  else if(e==='line')o([[x-3,ey],[x+3,ey]])}
+ const my=-3+Rn(-1.5,1.5),mx=Rn(-1.5,1.5);
+ if(mouth==='line')o([[mx-5,my],[mx+5,my+Rn(-1,1)]]);
+ else if(mouth==='smile')o([[mx-5,my-1],[mx,my+2.5],[mx+5,my-1]]);
+ else if(mouth==='wave')o([[mx-6,my],[mx-3,my-2],[mx,my],[mx+3,my-2],[mx+6,my]]);
+ else if(mouth==='o')L.push(Object.assign(hand(blob(mx,my+1,3,3.5,0,.15),true,.4,1.8),{fill:'#7a2a3a'}));
+ else if(mouth==='tongue'){L.push(Object.assign(hand([[mx-6,my-2],[mx+6,my-2],[mx+5,my+7],[mx-5,my+7]],true,.6,1.9),{fill:'#e8798f'}))}
+ else if(mouth==='grit'){L.push(Object.assign(hand([[mx-6,my-2],[mx+6,my-2],[mx+6,my+3],[mx-6,my+3]],true,.5,1.8),{fill:'#fff'}));o([[mx-6,my+.5],[mx+6,my+.5]],1.2)}
+ if(extra==='sweat')L.push(Object.assign(hand([[22,-22],[25,-15],[22,-13],[19,-15]],true,.4,1.5),{fill:'#9fd8ff'}));
+ if(extra==='blush'){for(const s of[-1,1])L.push(Object.assign(hand(blob(13*s,-3,3.5,2,0,.2),true,.5,.1),{fill:'#f6a3b8',nos:1}))}
+ if(extra==='spark'){const x=Rn(18,26),y=Rn(-30,-20);o([[x-4,y],[x+4,y]],1.6);o([[x,y-4],[x,y+4]],1.6);if(ch(.6)){const x2=x+Rn(-10,-4),y2=y+Rn(-6,2);o([[x2-3,y2],[x2+3,y2]],1.4);o([[x2,y2-3],[x2,y2+3]],1.4)}}
+ if(extra==='lines'){const n=Ri(2,4);for(let i=0;i<n;i++){const x=Rn(-12,12);o([[x,Rn(24,27)],[x+Rn(-2,2),Rn(31,38)]],1.4)}}
+ if(extra==='heart'){const x=Rn(18,25),y=Rn(-30,-24);L.push(Object.assign(hand([[x,y+5],[x-5,y],[x-3,y-3],[x,y-1],[x+3,y-3],[x+5,y]],true,.4,1.4),{fill:'#ff7aa0'}))}
+ return{L,F}}
+const idle={arms:limbs(ARMS.none),legs:limbs(LEGS.tuck),...face('dot','line','')};
+const fall={arms:limbs(ARMS.down),legs:limbs(LEGS.dangle),...face('dot','o','')};
+const POSES=Array.from({length:20},()=>{const a=pick(Object.keys(ARMS)),l=pick(Object.keys(LEGS));
+ return{arms:limbs(ARMS[a]),legs:limbs(LEGS[l]),...face(pick(['dot','dot','big','shut','wink','dizzy','line']),pick(['line','smile','wave','o','tongue','grit']),pick(['','','sweat','blush','spark','lines','heart'])),
+  sx:Rn(.84,1.06),sy:Rn(1.02,1.28),tilt:Rn(-.3,.3)}});
+let pose=idle,poseT=0;
+
+/* ---- dirty rustle sound ---- */
+let ac=null;
+function syl(at,f0,form,len,vol){
+ const o=ac.createOscillator();o.type='sawtooth';o.frequency.setValueAtTime(f0,at);o.frequency.linearRampToValueAtTime(f0*Rn(.7,.95),at+len);
+ const lfo=ac.createOscillator();lfo.type='square';lfo.frequency.value=Rn(22,60);const lg=ac.createGain();lg.gain.value=.5;
+ const am=ac.createGain();am.gain.value=.5;lfo.connect(lg).connect(am.gain);
+ const f=ac.createBiquadFilter();f.type='bandpass';f.frequency.setValueAtTime(form,at);f.frequency.linearRampToValueAtTime(form*Rn(.6,.9),at+len);f.Q.value=Rn(2,6);
+ const f2=ac.createBiquadFilter();f2.type='peaking';f2.frequency.value=Rn(1800,3200);f2.gain.value=Rn(3,9);
+ const e=ac.createGain();e.gain.setValueAtTime(0,at);e.gain.linearRampToValueAtTime(vol,at+Rn(.005,.02));e.gain.setValueAtTime(vol,at+len*Rn(.5,.8));e.gain.linearRampToValueAtTime(0,at+len);
+ o.connect(am).connect(f).connect(f2).connect(e).connect(ac.destination);
+ const sr=ac.sampleRate,n=Math.floor(sr*len),nb=ac.createBuffer(1,n,sr),d=nb.getChannelData(0);for(let i=0;i<n;i++)d[i]=Rn(-1,1)*(1-i/n);
+ const ns=ac.createBufferSource();ns.buffer=nb;const ng=ac.createGain();ng.gain.value=vol*Rn(.1,.35);ns.connect(ng).connect(f);
+ o.start(at);lfo.start(at);ns.start(at);o.stop(at+len+.02);lfo.stop(at+len+.02);}
+const NAKI=[5,5,3,5,5,5],nakiBuf=NAKI.map(()=>[]);let nakiOn=false,voice=Math.floor(Math.random()*NAKI.length),lastClip=-1;
+function loadNaki(){if(nakiOn)return;nakiOn=true;NAKI.forEach((n,v)=>{for(let k=0;k<n;k++)fetch(`naki/c${v}_${k}.mp3`).then(r=>r.arrayBuffer()).then(b=>new Promise((ok,ng)=>ac.decodeAudioData(b,ok,ng))).then(buf=>nakiBuf[v].push(buf)).catch(()=>{})})}
+function nextVoice(){let v;do v=Math.floor(Math.random()*NAKI.length);while(v===voice&&NAKI.length>1);voice=v;lastClip=-1}
+function croak(){const L=nakiBuf[voice];if(!L.length)return false;let k=Math.floor(Math.random()*L.length);if(L.length>1&&k===lastClip)k=(k+1)%L.length;lastClip=k;
+ const s=ac.createBufferSource();s.buffer=L[k];s.playbackRate.value=Rn(.9,1.1);const gn=ac.createGain();gn.gain.value=Rn(.75,1);s.connect(gn).connect(ac.destination);s.start();return true}
+function rustle(){
+ try{ac=ac||new(window.AudioContext||window.webkitAudioContext)();if(ac.state==='suspended')ac.resume();loadNaki();if(croak())return;
+  let at=ac.currentTime+.005;const base=Rn(110,240),n=ch(.2)?3:(ch(.15)?1:2);
+  for(let i=0;i<n;i++){const len=i===0?Rn(.07,.15):Rn(.05,.12);syl(at,base*(i?Rn(.8,1.05):1),i?Rn(450,850):Rn(800,1500),len,Rn(.35,.6));at+=len+Rn(.02,.07)}
+ }catch(e){}}
+/* ---- game ---- */
+function reset(){if(st)nextVoice();st='ready';j={y:H*0.42,v:0};special=false;pillars=[];pn=0;score=0;deadT=0;pose=idle;for(let i=0;i<3;i++)addPillar(W+120+i*SPACING)}
+function flap(){
+ if(st==='ready')st='play';
+ if(st==='play'){j.v=FLAP;let k;do k=pick(PLAY);while(k===lastPose);lastPose=k;curK=k;special=false;curRot=Rn(-.25,.25);curFlip=ch(.3);poseT=Rn(.25,.45);rustle()}
+ else if(st==='over'&&deadT>0.5)reset();
+}
+cv.addEventListener('pointerdown',e=>{e.preventDefault();flap()});
+addEventListener('keydown',e=>{if(e.code==='Space'||e.code==='ArrowUp'){e.preventDefault();flap()}});
+function hit(){
+ if(j.y+R>FLOOR||j.y-R<0)return true;const jx=W*0.3;
+ for(const p of pillars)if(jx+R-4>p.x&&jx-R+4<p.x+PW&&(j.y-R+4<p.gy-p.gp/2||j.y+R-4>p.gy+p.gp/2))return true;
+ return false}
+function step(dt){
+ t+=dt;if(t>=boilNext){boil=(boil+Ri(1,2))%3;boilNext=t+Rn(.09,.26)}
+ const v=st==='play'?spd():(st==='ready'?40:0);world+=v*dt;
+ for(const c of clouds)c.x-=v*c.f*dt;clouds=clouds.filter(c=>c.x>-150);cloudGap-=v*.17*dt;if(cloudGap<=0)addCloud(W+Rn(60,140));
+ growGround();
+ poseT-=dt;if(poseT<=0)special=false;
+ if(st==='ready'&&t>calmNext){readyOpen=!readyOpen;curFlip=ch(.3);curRot=0;calmNext=t+Rn(.22,.7)}
+ if(st==='ready'){j.y=H*(fails>0?LAY.fy:.42)+Math.sin(t*3)*8;return}
+ if(st==='over'){deadT+=dt;if(j.y<FLOOR-R){j.v+=GRAV*dt;j.y=Math.min(FLOOR-R,j.y+j.v*dt)}return}
+ j.v+=GRAV*dt;j.y+=j.v*dt;up=Math.max(0,up-dt);
+ for(const p of pillars){p.x-=v*dt;if(!p.ok&&p.x+PW<W*0.3){p.ok=true;score++;if(score%5===0)up=1.2}}
+ if(pillars[0].x<-PW-20){pillars.shift();addPillar(pillars[pillars.length-1].x+SPACING)}
+ if(hit()){st='over';fails++;sadK=pick(SAD);special=false;if(j.v<0)j.v=0;if(score>best){best=score;try{localStorage.setItem('kurage-best',best)}catch(e){}}}
+}
+function frog(x,y){
+ const tilt=st==='ready'?((boil%2)?.08:-.07):Math.round(Math.max(-.35,Math.min(.5,j.v/1000))*5)/5;
+ const jx=[0,.9,-.7][boil%3],jy=[0,-.6,.8][boil%3];
+ const b=boil%3;
+ if(special&&st!=='ready'){spr(curK,x+jx,y+jy,.62,tilt+curRot,curFlip);return}
+ const open=st==='ready'?readyOpen:(poseT>0||j.v<-120);
+ spr(open?20+b:23+b,x+jx,y+jy,.56,tilt*.8,curFlip)}
+const hq=n=>{const v=Math.sin(n*91.7+13.1)*43758.5453;return v-Math.floor(v)};
+function text(s,x,y,size,col){s=String(s);g.save();g.font=`${size}px 'Yusei Magic',system-ui,sans-serif`;g.textBaseline='alphabetic';g.textAlign='left';g.lineJoin='round';
+ const ch=[...s],ws=ch.map(c=>g.measureText(c).width*1.02);let cx=x-ws.reduce((a,b)=>a+b,0)/2;const sd=s.length*3.7+size;
+ ch.forEach((c,i)=>{const r1=hq(sd+i*7.3+boil*1.9),r2=hq(sd+i*3.1+boil*5.3),r3=hq(sd+i*11.7);
+  const sz=size*(.86+r3*.3);g.save();g.translate(cx+ws[i]/2+(r1-.5)*2,y+(r2-.5)*size*.16+(r3-.5)*size*.1);g.rotate((r1-.5)*.26+(r3-.5)*.12);
+  g.font=`${sz}px 'Yusei Magic',system-ui,sans-serif`;g.textAlign='center';g.lineWidth=sz/6.5;g.strokeStyle='#1b1b1b';g.strokeText(c,0,0);g.fillStyle=col;g.fillText(c,0,0);g.restore();cx+=ws[i]});
+ g.restore()}
+const SIGN={b:hand([[122,8],[240,4],[238,62],[124,64]],true,1.2,3),s1:hand([[144,62],[146,92]],false,.8,2.6),s2:hand([[218,60],[216,92]],false,.8,2.6)};
+const OVERBOX=hand([[42,192],[318,186],[322,388],[38,392]],true,1.6,3.2);
+const CONF=Array.from({length:30},()=>({x:Rn(0,350),y:Rn(0,420),a:Rn(0,6),s:Rn(20,45),c:pick(['#ff3b3b','#ffe600','#0ff','#ff4fd8'])}));
+const J=a=>[0,-a,a*.7][boil%3];
+function T(str,x,y,size,col,rot,nos){g.save();g.translate(x,y);if(rot)g.rotate(rot);g.font=`${size}px 'Reggae One',system-ui,sans-serif`;g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';
+ if(!nos){g.lineWidth=6;g.strokeStyle='#000';g.strokeText(str,0,0)}g.fillStyle=col;g.fillText(str,0,0);g.restore()}
+const bannerPts=[];for(let x=10;x<=350;x+=34)bannerPts.push([x,60+Math.sin(x/40)*6]);for(let x=350;x>=10;x-=34)bannerPts.push([x,160+Math.sin(x/40+1)*6]);
+const AD={
+ poster:{fy:.71,tap:522,best:556,S:{card:hand([[38,88],[322,82],[326,420],[34,426]],true,1.6,3.2)},draw(S){drawHand(S.card,0,0,'#fff');T('当選',180,132,46,'#e60012',-.03,1);spr(19,180,205+J(1.5),.95,J(.03));T('30点突破で確定!!',180,275,29,'#fff',-.03);T('アマギフ1000円',180,322,33,'#ffe600');T('※30点とった人だけ',180,372,14,'#555',0,1)}},
+ bubble:{fy:.56,tap:455,best:492,S:{b:hand(blob(180,200,155,88,0,.04),true,1.4,3.2),tf:hand([[114,268],[154,272],[104,330]],true,.6,1),t1:hand([[115,276],[104,330]],false,.8,3),t2:hand([[104,330],[152,278]],false,.8,3)},draw(S){T('当選確定!',78,82,30,'#e60012',-.2);drawHand(S.b,0,0,'#fff');drawHand(S.tf,0,0,'#fff',false);drawHand(S.t1,0,0);drawHand(S.t2,0,0);T('30点突破で',180,150,26,'#fff');T('アマギフ1000円',180,200,34,'#ffe600');T('プレゼント!!',180,250,26,'#fff');T('※30点とった人だけ',262,312,13,'#555',0,1);spr(19,290,535+J(1.5),.8,J(.04))}},
+ board:{fy:.33,tap:128,best:166,S:{b:hand([[36,250],[324,244],[328,462],[32,468]],true,1.6,3.4),p1:hand([[80,466],[78,582]],false,1,4),p2:hand([[282,462],[284,582]],false,1,4)},draw(S){drawHand(S.p1,0,0);drawHand(S.p2,0,0);drawHand(S.b,0,0,'#f3e2c0');T('当選',180,292,46,'#e60012',-.02,1);T('30点突破で確定!!',180,346,28,'#fff',-.02);T('アマギフ1000円',180,394,32,'#ffe600');T('※30点とった人だけ',180,438,14,'#555',0,1);spr(19,180,535+J(1.5),.75,J(.04))}},
+ banner:{fy:.47,tap:470,best:508,S:{bn:hand(bannerPts,true,1.2,3),s1:hand([[14,64],[2,8]],false,.8,2),s2:hand([[346,62],[358,8]],false,.8,2),sg:hand([[205,236],[325,230],[327,284],[207,290]],true,1.2,3),k1:hand([[226,288],[228,318]],false,.8,2.6),k2:hand([[306,284],[304,318]],false,.8,2.6)},draw(S){drawHand(S.s1,0,0);drawHand(S.s2,0,0);drawHand(S.bn,0,0,'#e8453c');T('30点突破で',180,95,26,'#fff');T('アマギフ1000円!!',180,135,30,'#ffe600');T('※30点とった人だけ',180,186,14,'#555',0,1);spr(19,266,345+J(1.5),.85,J(.04));drawHand(S.k1,0,0);drawHand(S.k2,0,0);drawHand(S.sg,0,0,'#fff');T('当選',266,260,34,'#e60012',-.03,1)}},
+ scraps:{fy:.40,tap:455,best:492,S:{a:hand([[24,64],[170,54],[176,128],[30,136]],true,1.2,2.6),b:hand([[150,170],[342,180],[338,240],[146,232]],true,1.2,2.6),c:hand([[22,300],[300,292],[306,372],[18,378]],true,1.2,2.6)},draw(S){drawHand(S.a,0,0,'#fff');T('当選',100,96,44,'#e60012',-.12,1);drawHand(S.b,0,0,'#fff');T('30点突破で確定!!',244,206,20,'#1b1b1b',.06,1);drawHand(S.c,0,0,'#fff3a0');T('アマギフ1000円',162,336,34,'#e60012',-.04,1);T('※30点とった人だけ',250,395,13,'#555',0,1);spr(19,292,540+J(1.5),.75,J(.04))}}
+};
+LAY=AD.poster;{const m=location.hash.match(/lay-(\w+)/);if(m&&AD[m[1]])LAY=AD[m[1]]}
+function ad(){
+ for(const p of CONF){g.save();g.translate(p.x+4,(p.y+t*p.s)%420);g.rotate(p.a+t);g.fillStyle=p.c;g.fillRect(-4,-7,8,14);g.restore()}
+ LAY.draw(LAY.S);
+}
+function draw(){
+ g.setTransform(DPR,0,0,DPR,0,0);
+ g.fillStyle='#fffdf5';g.fillRect(0,0,W,H);
+ for(const s of SPECK){g.fillStyle=`rgba(90,80,60,${s.a})`;g.beginPath();g.arc(s.x,s.y,s.r,0,7);g.fill()}
+ for(const c of clouds){const C=CLOUDS[c.k];drawHand(C.body,c.x,c.y,'#fff');for(const e of C.extra)drawHand(e,c.x,c.y,null,'#444');if(c.rider>=0){const im=IMG[c.rider];spr(c.rider,c.x+c.rx,c.y-C.w*.25-(im.naturalHeight||60)*.22,.45,0,c.rf)}}
+ for(const p of pillars){drawPipe(p.t,p.x);drawPipe(p.b,p.x)}
+ drawGround();
+ frog(W*0.3,j.y);
+ if(st!=='ready')text(score,W/2,90,56,'#ffd45c');
+ if(st==='play'&&up>0){spr(4,W/2,190+[0,-2,1][boil%3],.75,[0,.06,-.05][boil%3]);text('スピード '+Math.round(spd()/SPEED*100)+'％',W/2,135,22,'#9be86a')}
+ if(st==='ready'&&fails>0)ad();
+ else if(st==='ready'){text('カエルくぐり',W/2,150,40,'#b8f27a');spr(10,W/2+40,218+[0,-1,1][boil%3],.8)}
+ if(st==='ready'){const ty=fails>0?LAY.tap:H*0.62,by=fails>0?LAY.best:H*0.62+40;text('タップで上へ',W/2,ty,24,'#fff');text('ベスト '+best,W/2,by,20,'#ffd45c')}
+ if(st==='over'){drawHand(OVERBOX,0,0,'#fffdf5');spr(sadK,W/2,455+[0,-1.5,1][boil%3],sadK?1.1:.9,[0,.04,-.03][boil%3]);text('ざんねん',W/2,240,36,'#ff8cc0');text('スコア '+score+'　ベスト '+best,W/2,295,22,'#ffd45c');if(deadT>0.5)text('タップでもう一度',W/2,350,20,'#fff')}
+}
+try{document.fonts.load("44px 'Reggae One'");document.fonts.load("30px 'Yusei Magic'")}catch(e){}
+if(location.hash.startsWith('#ad-test'))fails=1;if(location.hash==='#text-test'){st='play';score=27;up=9}
+reset();let cx0=Rn(-40,60);while(cx0<W+60){addCloud(cx0);cx0+=Rn(60,220)}
+if(location.hash==='#pillar-test'){pillars.forEach(p=>p.x-=300);curK=pick(PLAY)}
+if(location.hash==='#over-test'){st='over';deadT=1;sadK=pick(SAD);curK=14;j.y=400}
+let last=0;
+function loop(ts){const dt=Math.min(0.033,(ts-last)/1000||0);last=ts;step(dt);draw();requestAnimationFrame(loop)}
+requestAnimationFrame(loop);
+}
+</script>
